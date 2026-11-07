@@ -23,7 +23,7 @@ Models use images and outcomes only: no grading systems and no pattern annotatio
 
 ## Setup
 
-Scripts resolve paths from `OWL_ROOT`, the directory holding `data/`, `models/`, `results/` and `algorithm/`. Run them from a copy of this repository with `export OWL_ROOT=$PWD`.
+Clone this repository and work inside it, with `export OWL_ROOT=$PWD`. Data and outputs must live under this folder, because some scripts resolve paths from their own location. Scripts that check free memory need Linux.
 
 ```
 data/raw/images/<case>.tif
@@ -31,40 +31,52 @@ data/raw/tissue_masks/<case>_tissue.tif
 data/raw/labels/training_labels.csv
 ```
 
-Download UNI2-h into your Hugging Face cache at the pinned revision, and create an environment from `env/requirements-gpu.lock`.
+Create an environment from `env/requirements-gpu.lock`; its header gives the install command and the platform it was frozen on. Download UNI2-h into your Hugging Face cache at the pinned revision, using your own access. The scripts expect the default cache location, `~/.cache/huggingface`.
 
 ## Reproducing the model
 
+Run these in order. Extraction needs a GPU, and it resumes where it stopped.
+
 ```bash
+python scripts/make_tiles.py
 python scripts/extract_features.py --encoder uni2-h --grid 20x --read-level 0 --max-tiles 4000
-python scripts/bg_filter_cv.py                     # background fractions and filter sensitivity
+OWL_BG_T=1.0 python scripts/bg_filter_cv.py        # writes data/derived/tile_bg, compares thresholds
 OWL_BG_T=0.95 python scripts/paper_analysis.py     # cross-validation, deletion test, prototypes
 python scripts/train_final.py                      # models/linear_cox_uni2h_v2_bg095/
 python scripts/build_prototypes.py                 # cluster centres and cohort references
 ```
 
-Extraction resumes where it stopped, and it needs a GPU. Cross-validated features use a case-seeded random sample of 4000 tiles, filtered afterwards. The deployed pipeline filters first, then selects by position hash.
+Cross-validated features use a case-seeded random sample of 4000 tiles, filtered afterwards. The deployed pipeline filters first, then selects by position hash. `train_final.py` stores cross-validated values from our run in the config; replace them with yours.
+
+Optional analyses: `tune_models.py` and `tune_linear_nested.py` (tuning and nested selection), `train_mil.py` (attention baseline), `fusion_cv.py` (encoder fusion, which also needs Virchow2 features and your own access to its weights).
 
 ## Building the container
 
-Grand Challenge runs x86, with an NVIDIA T4 in the challenge. `algorithm/model/` must contain `linear_cox.npz`, `owl_config.json`, `prototypes.npz` and `uni2-h/pytorch_model.bin`.
+Grand Challenge runs x86, with an NVIDIA T4 in the challenge. Before building:
+
+- `algorithm/model/` must contain `uni2-h/pytorch_model.bin`. The script copies in the trained files.
+- `algorithm/test/input/interf0/images/prostatectomy-wsi/` and `.../prostatectomy-tissue-mask/` must each contain one training slide and its mask.
 
 ```bash
-./scripts/build_container.sh     # build, test on one tile, save tarballs to upload/
-python scripts/validate_native.py     # real slides on a local GPU (uses the Hugging Face cache)
+./scripts/build_container.sh          # build, test on one tile, save tarballs to upload/
+python scripts/validate_native.py     # real slides on a local GPU, from the Hugging Face cache
 ```
 
 `inference.py` supports both the Grand Challenge interface, `run(model)`, and the faithfulness notebook's, `get_args_parser()` and `run(args)`.
 
 ## Checks
 
-| Script | What it does |
-|---|---|
-| `scripts/faith_eval.py` | The organisers' faithfulness logic on the real pipeline, with masks edited in memory |
-| `scripts/asap_test/job.sh` | ASAP-written masks read back identically, and ASAP reads our maps |
-| `scripts/edge_check.py` | Whether tile scores depend on distance from the tissue edge |
-| `scripts/ink_check.py` | Whether surgical ink drives tile scores, using a colour rule |
-| `scripts/test_hybrid_map.py` | Unit test of the hybrid map |
+Run `validate_native.py` first, because it assembles `scratch/model_linear_v2` and the outputs these use.
+
+```bash
+FAITH_CASES=48 python scripts/faith_eval.py   # the organisers' faithfulness logic, masks edited in memory
+python scripts/faith_summary.py               # Table 2 values, and years compared with log-risk
+python scripts/edge_check.py 150              # do tile scores depend on distance from the tissue edge?
+python scripts/ink_check.py 60                # does surgical ink matter? (colour rule)
+python scripts/artefact_followup.py           # edge drop test, montage of ink-flagged tiles
+OWL_ROOT=$PWD bash scripts/asap_test/job.sh   # ASAP-written masks read back identically, x86 emulated if needed
+python scripts/test_hybrid_map.py             # unit test of the hybrid map
+```
 
 ## Results on the 508 training cases (87 events)
 
@@ -81,12 +93,19 @@ These are our own runs on training slides, not the organisers' evaluation. The r
 
 ## Limits
 
-Tile scores are associations from one cohort, not causal effects. Map values outside the analysed tiles are estimates. Cluster descriptions need pathologist review. This is research code and is not for clinical use.
+- Tile scores are associations from one cohort, not causal effects. Cluster descriptions need pathologist review.
+- Only analysed tiles are exact; other map values are estimates.
+- The faithfulness numbers come from 48 training slides that the final model was trained on, with masks edited in memory. The direction was compared after seeing the first 24 slides.
+- The background threshold was set after inspecting prototypes and cross-validation. Tighter filters lower the C-index, and background may still contribute.
+- Tiles at the tissue edge score 0.19 within-slide s.d. higher. Dropping them moves slide scores by 0.12 against a spread of 1.76, though 9 of 150 slides near a threshold change risk group.
+- Tiles flagged for surgical ink by a colour rule score 0.23 s.d. higher. Dropping them moves slide scores by 0.04 against a spread of 1.63. A spot check of 36 flagged tiles showed mostly ink. The model was not refit in either test.
+- The ASAP compatibility test covered one slide under emulation.
+- This is research code and is not for clinical use.
 
 ## Credits
 
-`algorithm/app.py`, `do_build.sh`, `do_save.sh` and `do_test_run.sh` derive from the organisers' [example submission](https://github.com/KhrystynaFaryna/owl-challenge/tree/main/example-algorithm-submission). `faith_eval.py` follows their faithfulness notebook.
+`algorithm/app.py`, `Dockerfile`, `do_build.sh`, `do_save.sh`, `do_test_run.sh` and `test/input/interf0/inputs.json` derive from the organisers' [example submission](https://github.com/KhrystynaFaryna/owl-challenge/tree/main/example-algorithm-submission). The patch, ranking and scoring functions in `scripts/faith_eval.py` are copied from their faithfulness notebook. See `NOTICE`.
 
 ## Licence
 
-Apache-2.0 for our code. See `LICENSE`. The encoder weights and challenge data have their own terms.
+Apache-2.0 for our code. See `LICENSE`. The files listed in `NOTICE` come from the organisers and are not covered by that grant. The encoder weights and challenge data have their own terms.

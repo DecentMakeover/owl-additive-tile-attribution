@@ -78,7 +78,8 @@ def main():
            "tile_um": 448 * 0.2425, "max_background": float(os.environ["OWL_BG_T"]),
            "risk_years": [float(np.percentile(years, 33.3)), float(np.percentile(years, 66.7))],
            "features": "uni2-h_20x_L0_k4000", "ensemble": "linear Cox PCA k64 + k128 (score-sd scaled), folded",
-           "cv_c_index_mean": 0.7004, "cv_c_index_sd": 0.0425, "train_c_index": round(float(concordance_index(t, -r, e)), 4),
+           "cv_c_index_mean": 0.7004, "cv_c_index_sd": 0.0425,  # from results/fusion_cv.json for our run; update for yours
+           "train_c_index": round(float(concordance_index(t, -r, e)), 4),
            "years_monotone_decreasing": bool(np.all(np.diff(years_grid) <= 1e-9))}
     json.dump(cfg, open(os.path.join(OUT, "owl_config.json"), "w"), indent=2)
     print(json.dumps({"result": "train_final_v2", "out": OUT, "tile_sensitivity": sens, "train_c": cfg["train_c_index"],

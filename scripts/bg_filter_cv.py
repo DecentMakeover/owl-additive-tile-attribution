@@ -73,6 +73,7 @@ def main():
         res["configs"]["none" if T is None else f"bg<={T}"] = {"c_index_mean": float(np.mean(cidx)),
                                                               "c_index_sd": float(np.std(cidx)), "tiles_kept": kept}
         print(json.dumps({"T": T, **res["configs"]["none" if T is None else f"bg<={T}"]}), flush=True)
+    os.makedirs(os.path.join(R, "results/paper"), exist_ok=True)
     json.dump(res, open(os.path.join(R, "results/paper/bg_filter_cv.json"), "w"), indent=1)
     print(json.dumps({"result": "bg_filter_cv", **{k: v for k, v in res.items() if k != "configs"}}))
 

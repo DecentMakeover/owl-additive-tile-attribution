@@ -1,0 +1,12 @@
+Files derived from the OWL challenge organisers' repository, https://github.com/KhrystynaFaryna/owl-challenge
+That repository stated no licence when this was written, so these files are not offered under this project's Apache-2.0 licence:
+
+  algorithm/app.py
+  algorithm/Dockerfile
+  algorithm/do_build.sh
+  algorithm/do_save.sh
+  algorithm/do_test_run.sh
+  algorithm/test/input/interf0/inputs.json
+  the functions marked as copied from the notebook in scripts/faith_eval.py
+
+All other code: Copyright 2026 Ryan Dsouza, licensed under Apache-2.0.

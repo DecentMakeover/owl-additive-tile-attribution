@@ -21,3 +21,7 @@ algorithm/model/
 algorithm/test/output/
 __pycache__/
 .venv*/
+.env
+.DS_Store
+external/
+algorithm/test/.staging_*

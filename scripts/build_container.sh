@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# (re)register QEMU 10 for amd64, stage final model, run the organizer test script, save upload tarballs.
+# Registers QEMU 10 on non-x86 hosts, stages the final model, run the organizer test script, save upload tarballs.
 set -euo pipefail
 umask 022  # job runners with a restrictive umask break this: staged inputs must stay readable by the container user (uid 999)
 R=${OWL_ROOT:-$(pwd)}; A=$R/algorithm; LOG=$R/logs/container_final.log
+mkdir -p $R/logs
 exec > >(tee -a $LOG) 2>&1
 echo "== $(date -u +%FT%TZ) start"
-if ! grep -q "interpreter /usr/bin/qemu-x86_64" /proc/sys/fs/binfmt_misc/qemu-x86_64 2>/dev/null; then
+if [ "$(uname -m)" != "x86_64" ] && ! grep -q "interpreter /usr/bin/qemu-x86_64" /proc/sys/fs/binfmt_misc/qemu-x86_64 2>/dev/null; then
   docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3-68 --uninstall qemu-x86_64 >/dev/null
   docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3-68 --install amd64 >/dev/null
 fi
-head -2 /proc/sys/fs/binfmt_misc/qemu-x86_64
+[ "$(uname -m)" = "x86_64" ] || head -2 /proc/sys/fs/binfmt_misc/qemu-x86_64
 cd $A
 rm -f model/abmil.pt
 cp $R/models/linear_cox_uni2h_v2_bg095/linear_cox.npz $R/models/linear_cox_uni2h_v2_bg095/owl_config.json $R/models/linear_cox_uni2h_v2_bg095/prototypes.npz model/

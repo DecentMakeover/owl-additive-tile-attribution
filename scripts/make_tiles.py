@@ -13,6 +13,7 @@ MIN_TISSUE = 0.5
 SCALE = 16
 GRIDS = {"20x": 448, "10x": 896}
 OUT = "data/derived/tiles"
+os.makedirs(OUT, exist_ok=True)
 
 
 def grid(mask, l0_size):

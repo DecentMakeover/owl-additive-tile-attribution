@@ -1,3 +1,5 @@
+# Frozen on Linux arm64 with Python 3.12. Install with: pip install -r env/requirements-gpu.lock --extra-index-url https://download.pytorch.org/whl/cu130
+# Other platforms may need a different torch build.
 asciitree==1.0.0
 autograd==1.9.1
 autograd-gamma==0.5.0
@@ -73,3 +75,4 @@ tzdata==2026.6
 urllib3==2.8.0
 wrapt==2.5.1
 zarr==2.18.7
+scikit-learn==1.5.2

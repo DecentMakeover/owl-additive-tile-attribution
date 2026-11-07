@@ -37,7 +37,7 @@ def stage_case(case, base):
         d = os.path.join(base, "input/images", sub)
         os.makedirs(d)
         os.symlink(os.path.join(R, src), os.path.join(d, os.path.basename(src)))
-    shutil.copy2(os.path.join(R, "external/owl-challenge/example-algorithm-submission/test/input/interf0/inputs.json"),
+    shutil.copy2(os.path.join(R, "algorithm/test/input/interf0/inputs.json"),
                  os.path.join(base, "input/inputs.json"))
 
 
