@@ -7,6 +7,7 @@ That repository stated no licence when this was written, so these files are not 
   algorithm/do_save.sh
   algorithm/do_test_run.sh
   algorithm/test/input/interf0/inputs.json
+  scripts/asap_test/asap_check.py (writer settings from the notebook)
   the functions marked as copied from the notebook in scripts/faith_eval.py
 
 All other code: Copyright 2026 Ryan Dsouza, licensed under Apache-2.0.

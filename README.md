@@ -39,7 +39,7 @@ Run these in order. Extraction needs a GPU, and it resumes where it stopped.
 
 ```bash
 python scripts/make_tiles.py
-python scripts/extract_features.py --encoder uni2-h --grid 20x --read-level 0 --max-tiles 4000
+python scripts/extract_features.py --encoder uni2-h --grid 20x --read-level 0 --max-tiles 4000 --time-budget 100000
 OWL_BG_T=1.0 python scripts/bg_filter_cv.py        # writes data/derived/tile_bg, compares thresholds
 OWL_BG_T=0.95 python scripts/paper_analysis.py     # cross-validation, deletion test, prototypes
 python scripts/train_final.py                      # models/linear_cox_uni2h_v2_bg095/
@@ -54,7 +54,7 @@ Optional analyses: `tune_models.py` and `tune_linear_nested.py` (tuning and nest
 
 Grand Challenge runs x86, with an NVIDIA T4 in the challenge. Before building:
 
-- `algorithm/model/` must contain `uni2-h/pytorch_model.bin`. The script copies in the trained files.
+- `algorithm/model/` must contain `uni2-h/pytorch_model.bin` as a real file, not a symlink. Test inputs must be real files too. The script copies in the trained files.
 - `algorithm/test/input/interf0/images/prostatectomy-wsi/` and `.../prostatectomy-tissue-mask/` must each contain one training slide and its mask.
 
 ```bash
@@ -69,7 +69,7 @@ python scripts/validate_native.py     # real slides on a local GPU, from the Hug
 Run `validate_native.py` first, because it assembles `scratch/model_linear_v2` and the outputs these use.
 
 ```bash
-FAITH_CASES=48 python scripts/faith_eval.py   # the organisers' faithfulness logic, masks edited in memory
+FAITH_CASES=48 FAITH_BUDGET=100000 python scripts/faith_eval.py   # the organisers' faithfulness logic, masks edited in memory
 python scripts/faith_summary.py               # Table 2 values, and years compared with log-risk
 python scripts/edge_check.py 150              # do tile scores depend on distance from the tissue edge?
 python scripts/ink_check.py 60                # does surgical ink matter? (colour rule)

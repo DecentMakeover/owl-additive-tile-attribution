@@ -43,7 +43,7 @@ res = {"n": len(rows), "mean_abs_change": float(np.abs(a - b).mean()), "p95_abs_
        "mean_abs_years_change": float(np.abs(y(a) - y(b)).mean()), "risk_class_changes": int(sum((p < 8.8527) != (q < 8.8527) or (p > 9.4548) != (q > 9.4548) for p, q in zip(y(a), y(b))))}
 print(json.dumps(res), flush=True)
 json.dump({"edge_drop": res}, open(f"{R}/results/artefact_followup.json", "w"), indent=1)
-# ink montage: rule from ink_check.py, 36 flagged tiles from the first 18 slides, two per slide at the highest flagged fraction
+# ink montage: rule from ink_check.py, 36 flagged tiles from the first 18 slides, two random flagged tiles per slide
 tiles = []; meta = []
 for c in cases[:18]:
     with tifffile.TiffFile(f"{R}/data/raw/images/{c}.tif") as t:
