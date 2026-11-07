@@ -1,0 +1,23 @@
+# Weights, data and outputs are never committed
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.npz
+*.npy
+*.tar
+*.tar.gz
+*.tif
+*.tiff
+*.mha
+*.pdf
+data/
+models/
+results/
+scratch/
+upload/
+logs/
+algorithm/model/
+algorithm/test/output/
+__pycache__/
+.venv*/

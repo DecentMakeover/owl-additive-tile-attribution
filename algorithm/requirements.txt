@@ -1,0 +1,9 @@
+timm==1.0.30
+tifffile==2024.8.30
+imagecodecs==2024.9.22
+zarr==2.18.7
+numcodecs==0.15.2
+matplotlib==3.9.2
+SimpleITK==2.4.0
+fastapi==0.115.0
+uvicorn==0.30.6
