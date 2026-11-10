@@ -139,7 +139,9 @@ def _run(model):
         try:
             owl.write_rich_report(report_fp, slide, mask, scale, b, size0, coords, len(coords_all), att,
                                   feats.float().cpu().numpy(), years, risk, thumb, down, heat_small, model.proto,
-                                  model.cfg.get("horizon_years", 10), time.time() - t0)
+                                  model.cfg.get("horizon_years", 10), time.time() - t0,
+                                  info={"risk_years": model.cfg["risk_years"], "risk_grid": model.risk_grid,
+                                        "years_grid": model.years_grid, "cv_c": 0.68})  # nested CV 0.675, k64 0.684
             rich_ok = True
         except Exception:  # the report must never cost a case: fall back to the simple page
             traceback.print_exc(file=sys.stdout)

@@ -32,6 +32,7 @@ for case in sys.argv[1:]:
     fac = heat.shape[0] / thumb.shape[0]
     hs = heat[(np.arange(thumb.shape[0]) * fac).astype(int)][:, (np.arange(thumb.shape[1]) * fac).astype(int)]
     out = f"{R}/scratch/report_preview/{case}.pdf"; os.makedirs(os.path.dirname(out), exist_ok=True)
-    owl.write_rich_report(out, slide, mask, scale, b, size0, xy, len(ca), s, f, years, risk, thumb, down, hs, proto, cfg.get("horizon_years", 10), 0)
+    owl.write_rich_report(out, slide, mask, scale, b, size0, xy, len(ca), s, f, years, risk, thumb, down, hs, proto, cfg.get("horizon_years", 10), 0,
+                          info={"risk_years": cfg["risk_years"], "risk_grid": lin["risk_grid"], "years_grid": lin["years_grid"], "cv_c": 0.68})
     print(json.dumps({"case": case, "years": round(years, 2), "risk": risk, "pdf": out}), flush=True)
     slide.close()

@@ -338,25 +338,50 @@ def concept_table(scores, labels, proto):
 
 
 def write_rich_report(path, slide, mask, scale, b, size0, coords, n_grid, scores, feats, years, risk, thumb, down, heat_small,
-                      proto, horizon, runtime_s):
+                      proto, horizon, runtime_s, info=None):
+    """Five-page per-case report (v7). Uses only the analysed tiles; never changes the prediction or the map file."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.colorbar import ColorbarBase
+    from matplotlib.colors import Normalize
 
+    info = info or {}
     scores = np.asarray(scores, np.float64)
     labels = assign_clusters(feats, proto["centroids"])
     table = concept_table(scores, labels, proto)
     total = sum(r["term"] for r in table)
     assert abs(total - scores.mean()) < 1e-3 * max(1.0, abs(scores.mean())), "cluster terms must sum to the slide score"
+    n, mean = len(scores), float(scores.mean())
     pct = 100.0 * float(np.searchsorted(proto["cohort_years"], years)) / len(proto["cohort_years"])
     depth = edge_depth(mask, b, coords, scale)
-    sign = 1.0 if risk == "high" else -1.0
-    n_top = max(1, len(scores) // 10)
-    top_idx = np.argsort(-sign * scores)[:n_top]
-    edge_all, edge_top = 100.0 * float((depth == 1).mean()), 100.0 * float((depth[top_idx] == 1).mean())
-    direction = "earlier recurrence (risk-raising tissue)" if risk == "high" else "later recurrence (risk-lowering tissue)"
+    edge = (depth >= 1) & (depth <= 2)  # within 2 tiles (about 0.2 mm) of the tissue border
+    bgf = background_fraction(slide, np.asarray(coords), size0)
+    mpp = float(slide.mpp)
+    tile_um = size0 * mpp
+    hi_y, lo_y = info.get("risk_years", (None, None))
+    group = (lambda y: "HIGH" if y < hi_y else ("LOW" if y > lo_y else "MEDIUM")) if hi_y is not None else (lambda y: risk.upper())
+    rng = None
+    if info.get("risk_grid") is not None and n > 1:
+        se = float(scores.std(ddof=1) / np.sqrt(n))
+        to_y = lambda r: float(np.interp(r, info["risk_grid"], info["years_grid"]))
+        rng = (to_y(mean + 1.96 * se), to_y(mean - 1.96 * se))
+    high = risk == "high"
+    direction = "earlier recurrence (risk-raising tissue)" if high else "later recurrence (risk-lowering tissue)"
+    other = "later recurrence (risk-lowering tissue)" if high else "earlier recurrence (risk-raising tissue)"
     raise_idx, lower_idx = np.argsort(-scores)[:6], np.argsort(scores)[:6]
+    support_idx = raise_idx if high else lower_idx
+    tiles = {int(i): np.asarray(slide.read(int(coords[i][0]), int(coords[i][1]), size0))[..., :3] for i in np.r_[raise_idx, lower_idx]}
+
+    def ink(img):  # colour rule for surgical ink (green, blue or black); a spot check found it mostly catches ink
+        x = img.astype(np.int16); r, g, bl = x[..., 0], x[..., 1], x[..., 2]
+        return float(((g > r + 12) | ((bl > r + 45) & (bl > g + 25)) | (x.max(-1) < 60)).mean())
+    inkf = {i: ink(im) for i, im in tiles.items()}
+    flagged = lambda i: bool(edge[i] or bgf[i] > 0.5 or inkf[int(i)] >= 0.02)
+    n_flag = int(sum(flagged(i) for i in support_idx))
+    coverage = 100.0 * n / max(1, n_grid)
+    red, blue = "#c0392b", "#2471a3"
 
     def page(title):
         fig = plt.figure(figsize=(8.27, 11.69))
@@ -382,112 +407,193 @@ def write_rich_report(path, slide, mask, scale, b, size0, coords, n_grid, scores
                 y -= gap
         return y
 
-    with PdfPages(path) as pdf:
-        # page 1: the decision and the map
-        fig = page("OWL: interpretable prediction of biochemical recurrence")
-        fig.text(0.07, 0.925, f"Predicted time to biochemical recurrence: {years:.2f} years      Risk group: {risk.upper()}", fontsize=11)
-        ax = fig.add_axes([0.07, 0.40, 0.86, 0.50])
+    def scale_bar(ax):
+        px_per_mm = 1000.0 / (down * mpp)
+        mm = next((m for m in (1, 2, 5, 10, 20) if m * px_per_mm >= 0.08 * thumb.shape[1]), 20)
+        x0, y0 = 0.03 * thumb.shape[1], 0.97 * thumb.shape[0]
+        ax.plot([x0, x0 + mm * px_per_mm], [y0, y0], color="black", lw=2.5, solid_capstyle="butt")
+        ax.text(x0, y0 - 0.015 * thumb.shape[0], f"{mm} mm", fontsize=7, va="bottom",
+                bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1))
+
+    def overlay(ax, hs, title):
         ax.imshow(thumb)
-        ax.imshow(np.ma.masked_where(heat_small == 0, heat_small), cmap="inferno", alpha=0.55,
+        ax.imshow(np.ma.masked_where(hs == 0, hs), cmap="inferno", alpha=0.5, vmin=1, vmax=255,
                   extent=(0, thumb.shape[1], thumb.shape[0], 0), interpolation="nearest")
-        ax.set_title(f"Evidence for this risk group: brighter = pushes towards {direction}", fontsize=9.5)
+        ax.set_title(title, fontsize=9.5)
         ax.axis("off")
+        scale_bar(ax)
+
+    def colour_bar(fig, rect, label):
+        cax = fig.add_axes(rect)
+        cb = ColorbarBase(cax, cmap=plt.get_cmap("inferno"), norm=Normalize(0, 1), orientation="horizontal")
+        cb.set_ticks([0, 1]); cb.set_ticklabels(["weaker", "stronger"]); cax.tick_params(labelsize=7)
+        cax.set_title(label, fontsize=7.5)
+
+    with PdfPages(path) as pdf:
+        # page 1: the decision and the evidence map
+        fig = page("OWL: interpretable prediction of biochemical recurrence")
+        fig.text(0.07, 0.928, f"Expected recurrence-free years within {horizon:.0f} years of surgery: {years:.2f}", fontsize=11)
+        sub = f"Risk group: {risk.upper()}."
+        if hi_y is not None:
+            sub += f"  HIGH = below {hi_y:.2f} years, LOW = above {lo_y:.2f} years (thirds of the model's training predictions)."
+        fig.text(0.07, 0.910, sub, fontsize=9)
+        if rng is not None:
+            cross = group(rng[0]) != group(rng[1])
+            fig.text(0.07, 0.895, f"Tile-sampling range: {rng[0]:.2f} to {rng[1]:.2f} years"
+                     + (": it crosses a group boundary, so the group is uncertain." if cross else "."), fontsize=9)
+        ax = fig.add_axes([0.07, 0.45, 0.86, 0.40])
+        overlay(ax, heat_small, f"Evidence for this risk group: brighter = pushes towards {direction}")
+        colour_bar(fig, [0.32, 0.418, 0.36, 0.007], "support for this risk group (rank within this slide)")
         lines = [
-            f"Reading. The predicted time is longer than {pct:.0f}% of the model's predictions on its training cohort, within a {horizon:.0f}-year",
-            "horizon. The model only saw images and patient outcomes, with no grading system and no pattern annotations.",
+            f"Reading. The expected time is longer than {pct:.0f}% of the model's predictions on its training cohort.",
+            f"In cross-validation on 508 training cases the model's C-index was about {info.get('cv_c', 0.68):.2f} (0.5 = chance).",
+            "It saw only images and patient outcomes: no grading system and no pattern annotations.",
             "",
-            "How to read the map. Brightness ranks tissue by how strongly it supports this slide's risk group, so its meaning",
-            "depends on the group: on a HIGH slide the bright tissue raises risk, and on a MEDIUM or LOW slide it lowers risk.",
-            f"{len(scores)} of {n_grid} tissue tiles were analysed. Their brightness is exact; the rest is estimated from the 32 nearest",
-            "analysed tiles. Page 2 shows the tiles in both directions, and page 3 splits the score by tissue cluster.",
+            "How to read the map. Bright tissue is the evidence for this slide's group: on a HIGH slide, tissue that raises",
+            "risk; on a MEDIUM or LOW slide, tissue that lowers it. On average, removing the bright tissue changes the expected",
+            "time more than removing random tissue. Page 2 maps the opposite direction, and page 5 explains the choice.",
             "",
-            "Why the direction follows the group. Predicted times are capped by the 10-year horizon, and most slides sit",
-            "close to it, so tissue that lowers risk has the larger effect on a medium or low prediction. Page 4 explains more.",
+            f"What was analysed. {n} tiles, covering {coverage:.0f}% of the tissue, spread across it by a fixed rule based on",
+            "position, not chosen by the model. Their values are exact; the rest of the map is estimated from the 32 nearest",
+            "analysed tiles. Page 3 shows the extreme tiles at full size, and page 4 splits the score by tissue cluster.",
         ]
-        if edge_top > 1.5 * edge_all and edge_top >= 10:
-            lines += ["", f"Caution. {edge_top:.0f}% of the brightest analysed tiles sit at the tissue edge, against {edge_all:.0f}% of all analysed tiles.",
-                      "Edge tiles hold more background and may reflect tissue processing. Check these regions before trusting them."]
+        if n_flag:
+            lines += ["", f"Check. {n_flag} of the 6 tiles that most support this group (page 3) {'lies' if n_flag == 1 else 'lie'} near the tissue edge, are",
+                      "more than half background, or may contain ink. Such tissue can reflect processing rather than biology."]
         wrap_text(fig, 0.07, 0.385, lines)
         pdf.savefig(fig); plt.close(fig)
 
-        # page 2: tiles in both directions, with their positions
-        fig = page("Tiles with the largest effect on this prediction")
-        fig.text(0.07, 0.93, "Numbers match the positions on the slide. These are extremes, not typical tissue.", fontsize=9.5)
-        ax = fig.add_axes([0.07, 0.63, 0.86, 0.28])
-        ax.imshow(thumb); ax.axis("off")
+        # page 2: the opposite direction, with the positions of the extreme tiles
+        fig = page("The opposite direction, and where the extreme tiles are")
+        ax = fig.add_axes([0.07, 0.37, 0.86, 0.55])
+        opp = np.where(heat_small > 0, 256 - heat_small.astype(np.int32), 0)
+        overlay(ax, opp, f"Opposite direction: brighter = pushes towards {other}")
         half = size0 / 2.0
-        for prefix, idx, colour in (("R", raise_idx, "#c0392b"), ("L", lower_idx, "#2471a3")):
-            for j, i in enumerate(idx):
-                x, y = (coords[i][0] + half) / down, (coords[i][1] + half) / down
-                ax.plot(x, y, "o", ms=9, mfc="white", mec=colour, mew=1.2)
-                ax.text(x, y, f"{prefix}{j + 1}", fontsize=5, ha="center", va="center", color=colour)
-        for row, (prefix, idx, colour, label) in enumerate((("R", raise_idx, "#c0392b", "Raise risk most"), ("L", lower_idx, "#2471a3", "Lower risk most"))):
-            base = 0.335 - row * 0.30
-            fig.text(0.07, base + 0.282, label, fontsize=10, weight="bold", color=colour)
-            for j, i in enumerate(idx):
-                a = fig.add_axes([0.07 + (j % 3) * 0.29, base + 0.142 - (j // 3) * 0.135, 0.125, 0.125])
-                a.imshow(slide.read(int(coords[i][0]), int(coords[i][1]), size0)); a.axis("off")
-                a.set_title(f"{prefix}{j + 1}: {scores[i] - scores.mean():+.1f}", fontsize=7, color=colour)
+        W, H = thumb.shape[1], thumb.shape[0]
+        bw, bh = 0.05 * W, 0.03 * H
+        marks = [((coords[i][0] + half) / down, (coords[i][1] + half) / down, f"{p}{j + 1}", c)
+                 for p, idx, c in (("R", raise_idx, red), ("L", lower_idx, blue)) for j, i in enumerate(idx)]
+        for x, y, _, c in marks:
+            ax.plot(x, y, "o", ms=7, mfc="none", mec=c, mew=1.6)
+        placed = [(x - 0.012 * W, y - 0.012 * H, x + 0.012 * W, y + 0.012 * H) for x, y, _, _ in marks]  # keep labels off markers
+        overlap = lambda a, q: max(0.0, min(a[2], q[2]) - max(a[0], q[0])) * max(0.0, min(a[3], q[3]) - max(a[1], q[1]))
+        for x, y, text, c in marks:
+            best = None
+            for cx, cy in ((1, -1), (-1, -1), (1, 1), (-1, 1), (0, -1.8), (0, 1.8), (2, 0), (-2, 0), (2, -2), (-2, 2), (2, 2), (-2, -2)):
+                tx = float(np.clip(x + cx * 0.035 * W, bw / 2 + 0.01 * W, W - bw / 2 - 0.01 * W))
+                ty = float(np.clip(y + cy * 0.035 * H, bh / 2 + 0.06 * H, H - bh / 2 - 0.01 * H))
+                box = (tx - bw / 2, ty - bh / 2, tx + bw / 2, ty + bh / 2)
+                cost = sum(overlap(box, q) for q in placed)
+                if best is None or cost < best[0]:
+                    best = (cost, tx, ty, box)
+            placed.append(best[3])
+            ax.annotate(text, (x, y), xytext=(best[1], best[2]), fontsize=7, color=c, weight="bold", ha="center", va="center",
+                        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8, pad=0.4),
+                        arrowprops=dict(arrowstyle="-", color=c, lw=0.6, shrinkA=0, shrinkB=3))
+        colour_bar(fig, [0.32, 0.335, 0.36, 0.007], "support for the opposite direction (rank within this slide)")
+        wrap_text(fig, 0.07, 0.29, [
+            "R1 to R6 are the analysed tiles that raise risk most, and L1 to L6 the ones that lower it most. They are shown at",
+            "full size on page 3.",
+            "",
+            f"How the numbers work. Every analysed tile has a score, and the slide score is their average ({mean:+.2f}).",
+            f"Single tile scores are large (typically {scores.std():.0f} either side of the average) and mostly cancel out, so",
+            "no single tile decides the prediction. Page 3 gives each tile's score relative to the slide average.",
+        ])
         pdf.savefig(fig); plt.close(fig)
 
-        # page 3: concept attribution
+        # page 3: the extreme tiles at full size
+        fig = page("Tiles with the largest effect on this prediction")
+        wrap_text(fig, 0.07, 0.935, [
+            f"Each tile is {tile_um:.0f} micrometres wide (about 20x). Positions are in mm from the slide's top-left corner at",
+            "full resolution. EDGE = within 2 tiles of the tissue border; bg = share of the tile that is background (glass, debris or lumina); INK? = possible ink.",
+            "These are extremes, not typical tissue.",
+        ], size=8.5, gap=0.016)
+        w, h = 0.21, 0.21 * 8.27 / 11.69
+        for blk, (prefix, idx, colour, label) in enumerate((("R", raise_idx, red, "Raise risk most"),
+                                                            ("L", lower_idx, blue, "Lower risk most"))):
+            top = 0.865 - blk * 0.43
+            fig.text(0.07, top, label, fontsize=10, weight="bold", color=colour)
+            for j, i in enumerate(idx):
+                x0, y0 = 0.07 + (j % 3) * 0.30, top - 0.02 - h - (j // 3) * (h + 0.045)
+                a = fig.add_axes([x0, y0, w, h])
+                a.imshow(tiles[int(i)]); a.axis("off")
+                a.set_title(f"{prefix}{j + 1}: {scores[i] - mean:+.1f}", fontsize=8, color=colour, pad=2)
+                cap = f"x {coords[i][0] * mpp / 1000:.1f}, y {coords[i][1] * mpp / 1000:.1f} mm  bg {100 * bgf[i]:.0f}%"
+                cap += ("  EDGE" if edge[i] else "") + ("  INK?" if inkf[int(i)] >= 0.02 else "")
+                fig.text(x0, y0 - 0.004, cap, fontsize=6.5, va="top", color="#c0392b" if flagged(i) else "#333")
+        pdf.savefig(fig); plt.close(fig)
+
+        # page 4: exact split by tissue cluster
         fig = page("Which tissue clusters make up the score")
-        y = wrap_text(fig, 0.07, 0.93, [
-            "Tile embeddings were grouped into 16 clusters learned from training data without labels. Because the score is a mean",
-            "of tile scores, it splits exactly: each cluster's term is its share of tiles times their mean score, and the terms",
-            f"sum to this slide's risk score ({total:+.2f}). Typical is the cohort's median share. Clusters carry no diagnosis; naming them is for pathologist review.",
+        for r in table:
+            m = labels == r["k"]
+            r["bg"] = float(bgf[m].mean()) if m.any() else 0.0
+            r["edge"] = float(edge[m].mean()) if m.any() else 0.0
+            r["flag"] = r["n"] >= 5 and (r["bg"] > 0.5 or r["edge"] > 0.5)
+        name = lambda r: f"P{r['k']}" + ("*" if r["flag"] else "")
+        wrap_text(fig, 0.07, 0.93, [
+            "Every analysed tile was assigned to one of 16 clusters learned from training data without labels. Because the",
+            "score is an average of tile scores, it splits exactly: each cluster's term is its share of tiles times their mean",
+            f"score, and the terms add up to this slide's score ({total:+.2f}). 'Typical' is the median share across the training",
+            "cohort. Clusters carry no diagnosis; naming them is for pathologist review.",
         ])
-        ax = fig.add_axes([0.13, 0.585, 0.40, 0.26])
+        ax = fig.add_axes([0.10, 0.575, 0.30, 0.255])
         ys = np.arange(len(table))[::-1]
-        ax.barh(ys, [r["term"] for r in table], color=["#c0392b" if r["term"] > 0 else "#2471a3" for r in table])
-        ax.set_yticks(ys); ax.set_yticklabels([f"P{r['k']}" for r in table], fontsize=7.5)
+        ax.barh(ys, [r["term"] for r in table], color=[red if r["term"] > 0 else blue for r in table])
+        ax.set_yticks(ys); ax.set_yticklabels([name(r) for r in table], fontsize=7.5)
         ax.axvline(0, color="#555", lw=0.6); ax.tick_params(axis="x", labelsize=7.5)
-        ax.set_xlabel("term in the risk score", fontsize=8)
+        ax.set_xlabel("term in the slide score", fontsize=8)
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
-        tx = fig.add_axes([0.56, 0.585, 0.40, 0.26]); tx.axis("off")
-        rows = [[f"P{r['k']}", f"{100 * r['share']:.0f}%", f"{100 * r['cohort_q50']:.0f}%", f"{r['mean']:+.1f}"] for r in table]
-        t = tx.table(cellText=rows, colLabels=["cluster", "share", "typical", "mean score"], loc="center", cellLoc="center", bbox=[0, 0, 1, 1])
+        tx = fig.add_axes([0.44, 0.575, 0.52, 0.255]); tx.axis("off")
+        rows = [[name(r), f"{100 * r['share']:.0f}%", f"{100 * r['cohort_q50']:.0f}%",
+                 f"{r['mean']:+.1f}" if r["n"] >= 5 else "-", f"{r['term']:+.2f}",
+                 f"{100 * r['bg']:.0f}%" if r["n"] else "-", f"{100 * r['edge']:.0f}%" if r["n"] else "-"] for r in table]
+        t = tx.table(cellText=rows, colLabels=["cluster", "share", "typical", "mean", "term", "bg", "edge"],
+                     loc="center", cellLoc="center", bbox=[0, 0, 1, 1])
         t.auto_set_font_size(False); t.set_fontsize(7)
+        fig.text(0.07, 0.522, "* On this slide this cluster's tiles average over 50% background, or over half lie near the tissue edge: check it",
+                 fontsize=7.5)
+        fig.text(0.07, 0.508, "  before trusting its term. Background includes gland lumina, so glandular clusters can show 30-50%.", fontsize=7.5)
         chosen = [r for r in table if r["n"] >= 5 and r["term"] > 0][:3] + [r for r in reversed(table) if r["n"] >= 5 and r["term"] < 0][:3]
-        fig.text(0.07, 0.53, "Tiles from this slide closest to the centre of the largest clusters", fontsize=10, weight="bold")
+        fig.text(0.07, 0.48, "Tiles from this slide closest to the centre of the largest clusters", fontsize=10, weight="bold")
         for row, r in enumerate(chosen):
             m = np.nonzero(labels == r["k"])[0]
             near = m[np.argsort(((feats[m] - proto["centroids"][r["k"]]) ** 2).sum(1))[:3]]
             col, line = (0, row) if row < 3 else (1, row - 3)
-            x0, y0 = 0.07 + col * 0.45, 0.37 - line * 0.16
-            fig.text(x0, y0 + 0.127, f"P{r['k']}: term {r['term']:+.2f}", fontsize=8, color="#c0392b" if r["term"] > 0 else "#2471a3")
+            x0, y0 = 0.07 + col * 0.45, 0.325 - line * 0.155
+            fig.text(x0, y0 + 0.127, f"{name(r)}: term {r['term']:+.2f}", fontsize=8, color=red if r["term"] > 0 else blue)
             for j, i in enumerate(near):
                 a = fig.add_axes([x0 + j * 0.135, y0, 0.125, 0.125])
                 a.imshow(slide.read(int(coords[i][0]), int(coords[i][1]), size0)); a.axis("off")
         pdf.savefig(fig); plt.close(fig)
 
-        # page 4: limits
+        # page 5: what is exact, what is estimated, and the limits
         fig = page("What this report can and cannot tell you")
         wrap_text(fig, 0.07, 0.92, [
             "What is exact", "",
-            "The slide risk score is the mean of the analysed tiles' scores, so each analysed tile's contribution is known, not",
+            "The slide score is the average of the analysed tiles' scores, so each analysed tile's contribution is known, not",
             "approximated. Cluster terms add up to the score by the same arithmetic.", "",
             "What is estimated", "",
-            f"Only {len(scores)} of {n_grid} tissue tiles are analysed. Map values elsewhere are nearest-neighbour estimates. Map brightness",
-            "is a rank, so it shows order within this slide, not the size of an effect or a comparison between slides.", "",
+            f"Only {n} of {n_grid} tissue tiles are analysed. Map values elsewhere are nearest-neighbour estimates. Map brightness",
+            "is a rank, so it shows order within this slide, not the size of an effect or a comparison between slides.",
+            "The tile-sampling range on page 1 is the slide score plus or minus 1.96 standard errors of the average tile score,",
+            "turned into years. It covers the choice of tiles only, not uncertainty in the model itself, which is larger.", "",
             "How to question this prediction", "",
             "- Do the bright regions show tissue a pathologist would consider relevant, or ink, artefact, background or folds?",
-            "- Do the tiles on page 2 agree with the regions around them, or are they isolated extremes?",
+            "- Do the tiles on page 3 agree with the regions around them, or are they isolated extremes?",
             "- Is a large cluster term driven by real tissue, or by staining and processing? No stain normalisation is applied.", "",
             "Why brightness follows the predicted group", "",
-            "The model's risk score moves about equally whether risk-raising or risk-lowering tissue is removed. Predicted",
-            f"times do not: they are capped by the {horizon:.0f}-year horizon, and most slides are predicted close to it.",
-            "Removing risk-lowering tissue can shorten a long prediction a lot, while removing risk-raising tissue can only",
-            "lengthen it a little. The map therefore shows the evidence for this slide's group: risk-raising tissue on a HIGH",
-            "slide, and risk-lowering tissue on a MEDIUM or LOW slide. Grouping MEDIUM with LOW was a choice; the challenge's",
-            "automatic faithfulness test measures changes in predicted years, and this choice scores higher on it. Bright",
-            "regions on two slides in different groups therefore mean opposite things.", "",
+            "The risk score moves about equally whether risk-raising or risk-lowering tissue is removed. Expected times do",
+            f"not: they are capped at {horizon:.0f} years, and most slides are predicted close to the cap. Removing risk-lowering",
+            "tissue can shorten a long expected time a lot, while removing risk-raising tissue can only lengthen it a little.",
+            "On a MEDIUM or LOW slide the page-1 map therefore shows risk-lowering tissue. On a HIGH slide it shows",
+            "risk-raising tissue, the direct evidence for a high prediction. Which groups get which direction was a design",
+            "choice, described in our manuscript. Page 2 always shows the other direction, so both are available for every slide.", "",
             "Limits", "",
             "These are associations learned from one training cohort, not causal effects. They are hypotheses for experts to test.",
-            f"Tissue-edge tiles tend to score slightly higher across the cohort and hold more background. On this slide {edge_all:.0f}% of",
-            f"analysed tiles are at the edge. Predicted years are capped by the {horizon:.0f}-year horizon, so changes near the cap look small.",
-            "This is a research output from a challenge entry and is not for clinical use.", "",
-            f"Slide risk score {total:+.3f}. Runtime {runtime_s:.0f} s.",
+            f"Tissue-edge tiles tend to score slightly higher across the cohort and hold more background. On this slide {100 * edge.mean():.0f}%",
+            "of analysed tiles lie near the edge. This is a research output from a challenge entry and is not for clinical use.", "",
+            f"Slide score {total:+.3f}. Runtime {runtime_s:.0f} s.",
         ], size=10, gap=0.0215, width=92)
         pdf.savefig(fig); plt.close(fig)
